@@ -16,10 +16,12 @@ rows with no extra masking.
 Bitset layers cost the same however few cells the frontier holds, so
 for long one-cell-wide corridors (serpentine / perfect mazes, where the
 answer can be thousands of layers) a plain per-cell bidirectional BFS
-over a bytearray is cheaper.  If the frontier is still tiny after 32
-and again after 96 layers and most open cells have degree two, the
-maze is restarted with the per-cell search; the discarded bitset work
-is bounded by those 96 layers.
+over a bytearray is cheaper.  If the frontier is still tiny after 16
+layers, and again after 48, and a large share of open cells have
+degree two, the maze is restarted with the per-cell search; checking
+that early bounds the discarded bitset work, and the degree-two share
+keeps open or roomy mazes (where bitset layers win) on the bitset path
+even when their frontier happens to start small.
 """
 
 import os
@@ -142,14 +144,22 @@ def solve_maze(rows, cols, seg):
     avail = open_cells ^ front_a ^ front_b
     dist = 0  # layers expanded from both sides together
     # The frontiers cannot meet before dist reaches the Manhattan
-    # distance minus one; skip the meeting test until then.
+    # distance minus one, and the grid is bipartite, so the answer has
+    # the Manhattan distance's parity: a meeting step is only possible
+    # on layers where dist has meet_from's parity.  Skip the meeting
+    # test (a full-width bigint AND) on every other layer.
     meet_from = (abs(start // width - exit_ // width)
                  + abs(start % width - exit_ % width) - 1)
-    check_at = 32
+    meet_parity = meet_from & 1
+    # (layers done, max combined frontier, min degree-two share)
+    checks = ((16, 10, 0.4), (48, 20, 0.35))
+    check_i = 0
+    next_check = checks[0][0]
     while front_a and front_b:
         cand = (front_a << 1) | (front_a >> 1) \
             | (front_a << width) | (front_a >> width)
-        if dist >= meet_from and cand & front_b:
+        if dist >= meet_from and (dist & 1) == meet_parity \
+                and cand & front_b:
             return dist + 1
         front_a = cand & avail
         avail ^= front_a
@@ -158,17 +168,19 @@ def solve_maze(rows, cols, seg):
             break
         cand = (front_b << 1) | (front_b >> 1) \
             | (front_b << width) | (front_b >> width)
-        if dist >= meet_from and cand & front_a:
+        if dist >= meet_from and (dist & 1) == meet_parity \
+                and cand & front_a:
             return dist + 1
         front_b = cand & avail
         avail ^= front_b
         dist += 1
-        if dist == check_at:
+        if dist == next_check:
             # Corridor check (see module docstring): a still-tiny
-            # frontier in a mostly degree-two maze means thousands of
+            # frontier in a degree-two-heavy maze means hundreds of
             # near-empty bitset layers ahead; per-cell BFS wins there.
-            limit = 6 if check_at == 32 else 14
-            check_at = 96 if check_at == 32 else -1
+            _, limit, threshold = checks[check_i]
+            check_i += 1
+            next_check = checks[check_i][0] if check_i < 2 else -1
             if cells >= 2500 and \
                     front_a.bit_count() + front_b.bit_count() <= limit:
                 a = (open_cells << 1) & open_cells
@@ -179,7 +191,6 @@ def solve_maze(rows, cols, seg):
                 # one neighbour, and not all four.
                 degree_two = open_cells & ~(a ^ b ^ c ^ e) \
                     & (a | b | c | e) & ~(a & b & c & e)
-                threshold = 0.55 if limit == 6 else 0.4
                 if degree_two.bit_count() > open_cells.bit_count() * threshold:
                     return cell_solve(seg, width, start, exit_)
     return -1
